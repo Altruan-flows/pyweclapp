@@ -16,6 +16,7 @@ from typing import Optional, Union, Generator
 from dataclasses import dataclass
 import requests
 from . import config
+from .url_masking import mask_query_values, masked_request_url
 
 try:
     PYWECLAPP_VERSION = _pkg_version("pyweclapp")
@@ -31,7 +32,9 @@ class WeclappError(Exception):
     ):
         self.response = error_response
         self.status_code = error_response.status_code
-        self.url = str(self.response.url).split(f"/api/{api_version}", maxsplit=1)[-1]
+        self.url = mask_query_values(
+            str(self.response.url).split(f"/api/{api_version}", maxsplit=1)[-1]
+        )
         self.wait_ms = _parse_wait_ms(error_response.headers.get("X-Weclapp-Wait-Ms"))
         self.wait_reason = error_response.headers.get("X-Weclapp-Wait-Reason")
         self.is_json = False
@@ -275,7 +278,7 @@ def _request_with_deadline(
         for chunk in response.iter_content(chunk_size=64 * 1024):
             if time.monotonic() - started > config.REQUEST_HARD_DEADLINE_S:
                 raise WeclappDeadlineError(
-                    f"{method} {url} exceeded the "
+                    f"{method} {mask_query_values(url)} exceeded the "
                     f"{config.REQUEST_HARD_DEADLINE_S}s hard deadline"
                 )
             chunks.append(chunk)
@@ -384,6 +387,9 @@ class Weclapp:
             The final requests.Response. Callers handle response.ok / WeclappError.
         """
         attempts = max_attempts if max_attempts else config.RETRY_MAX_ATTEMPTS
+        # Query values can hold customer data (e.g. an email filter): logs and
+        # Rollbar get the URL with masked values only.
+        log_url = masked_request_url(url, params)
         last_response: Optional[requests.Response] = None
         for attempt in range(attempts):
             try:
@@ -399,8 +405,9 @@ class Weclapp:
                     raise
                 sleep_s = _backoff_seconds(attempt)
                 logging.warning(
-                    "weclapp %s %s: network error %r (attempt %s/%s), retrying in %.2fs",
-                    method, url, exc, attempt + 1, attempts, sleep_s,
+                    "weclapp %s %s: network error %s (attempt %s/%s), retrying in %.2fs",
+                    method, log_url, mask_query_values(repr(exc)),
+                    attempt + 1, attempts, sleep_s,
                 )
                 time.sleep(sleep_s)
                 continue
@@ -410,7 +417,8 @@ class Weclapp:
             if wait_ms is not None:
                 _record_wait(wait_ms, wait_reason)
                 _report_wait_to_rollbar(
-                    method, url, response.status_code, wait_ms, wait_reason, attempt + 1
+                    method, log_url, response.status_code, wait_ms, wait_reason,
+                    attempt + 1,
                 )
 
             if response.status_code in config.RETRY_STATUS_CODES:
@@ -421,7 +429,7 @@ class Weclapp:
                 logging.warning(
                     "weclapp %s %s: status %s (attempt %s/%s, wait_ms=%s, reason=%s),"
                     "retrying in %.2fs",
-                    method, url, response.status_code,
+                    method, log_url, response.status_code,
                     attempt + 1, attempts,
                     wait_ms, wait_reason, sleep_s,
                 )
@@ -431,7 +439,7 @@ class Weclapp:
             if wait_ms is not None:
                 logging.info(
                     "weclapp %s %s: server queued request for %s ms (reason: %s)",
-                    method, url, wait_ms, wait_reason,
+                    method, log_url, wait_ms, wait_reason,
                 )
             return response
 
