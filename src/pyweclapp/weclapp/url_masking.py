@@ -13,9 +13,10 @@ import requests
 QUERY_VALUE_MASK = "***"
 
 # A query parameter "name=value" after "?" or "&". The value ends at the next
-# parameter, at a fragment, at whitespace or at a quote, so the pattern also works
-# on free text such as the repr of a urllib3 exception that quotes the URL.
-_QUERY_VALUE_PATTERN = re.compile(r"([?&][^=&#\s'\"]+=)[^&#\s'\"]*")
+# parameter, at a fragment, at whitespace, at a quote or at ":", ",", "(" or ")"
+# (requests encodes these in values), so the pattern also works on free text such
+# as the repr of a urllib3 exception that quotes the URL.
+_QUERY_VALUE_PATTERN = re.compile(r"([?&][^=&#\s'\"]+=)[^&#\s'\":,()]*")
 
 
 def mask_query_values(text: str) -> str:
